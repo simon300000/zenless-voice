@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { createHash } from 'node:crypto'
-import { loadNativeGameData, mergeVoiceTextMaps } from '../native-game-data.js'
+import { loadNativeGameData, mergeVoiceTextMaps, validateSupplementalIdentity } from '../native-game-data.js'
 import { fnv1 } from '../hoyo-voice-extractor/fnvjs/src/index.js'
 
 async function fixture(run, indexed = false) {
@@ -87,3 +87,17 @@ test('reads the inventoried layer index and preserves an explicit empty native o
   assert.equal(result.textMap.line1, '')
   assert.equal(result.textMap.login, 'Login')
 }, true))
+
+test('CN configuration requires exact Global revision and all native text layers', () => {
+  const identity = { region: 'cn', version: '3.4.0', dataRevision: '21229610' }
+  const native = {
+    textMapLayers: Object.fromEntries(['Chinese', 'English', 'Japanese', 'Korean'].map(language => [language, { main: {}, overwrite: {}, login: {} }])),
+    provenance: { version: '3.4.0', textMapLayerIndex: { provenance: { persistentRevisions: { data: 21229610 } } } }
+  }
+  assert.equal(validateSupplementalIdentity(identity, native), 'same-revision-cn-config-native-global-text-only')
+  assert.throws(() => validateSupplementalIdentity({ ...identity, dataRevision: '21229611' }, native), /same-release\/revision/)
+  assert.throws(() => validateSupplementalIdentity({ ...identity, version: '3.3.0' }, native), /same-release\/revision/)
+  assert.throws(() => validateSupplementalIdentity({ ...identity, region: 'unverified' }, native), /same-release\/revision/)
+  delete native.textMapLayers.Korean.overwrite
+  assert.throws(() => validateSupplementalIdentity(identity, native), /complete native TextMap layers/)
+})

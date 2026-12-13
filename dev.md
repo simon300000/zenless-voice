@@ -6,17 +6,21 @@
 git submodule update --init --recursive
 npm install
 npm run build
-npm run download
+npm run download -- --voice-only
 npm run export
+# Set VOICE_GAME_DATA_PATH to the matching Global readable export before annotation.
 npm run update
 ```
 
-`npm run download` downloads the Chinese, English, Japanese, and Korean voice packages into `StreamingAssets`.
+`npm run download` enumerates the official Global catalog and downloads the Chinese, English, Japanese, and Korean voice packages, including every locale-number optional voice package, into `StreamingAssets`. The main locale package alone is incomplete on releases that split their numeric PCK archives.
 
+- `npm run download -- --voice-only` skips GalGame Perform explicitly. Use this for 3.4, whose mhy1 catalog is unsupported by the legacy gzip reader. Set `VOICE_GAME_DATA_PATH` before annotation and point `VOICE_GALGAME_PERFORM_PATH` at a fresh empty directory to avoid loading earlier releases. Without the native export, direct dialogue links will be unavailable.
 - `npm run download -- --dry-run`: resolve manifests without downloading files.
 - `npm run download -- --perform-only`: refresh only GalGame Perform resources.
 
 Use `VOICE_SOURCE_PATH` and `VOICE_RESULT_PATH` to override the default input and output paths.
+`VOICE_DATA_PATH` also selects the download version's data checkout;
+`VOICE_DOWNLOADER_PATH` selects a separately built HoyoDown executable.
 
 `npm run update` uses `ZenlessData` and extracted Wwise data to add source paths, speakers, and transcriptions. Ambiguous matches are left blank.
 
@@ -36,6 +40,12 @@ same-release Global ZenlessData Overwrite layer is used above native main;
 this is supplemental evidence, not an exported native hot-update claim.
 The supplying Git commit, Data revision, layer origins and key counts are
 recorded in `native-game-data-provenance.json`.
+When the supplying checkout is CN, it is accepted only with the same release and
+Data revision as the Global native export, and all four Global native main,
+overwrite and login TextMap layers must be present. In that case supplemental
+TextMaps are excluded entirely; configuration source identity and the policy are
+recorded alongside the native layer hashes. The 3.4 annotation profile updates
+the verified Tips, OngoingTips and Subtitle field identities.
 
 For isolated comparisons, `VOICE_HASH_MATCHES_PATH`, `VOICE_EVENT_WAVS_PATH`,
 `VOICE_README_PATH`, and `VOICE_RESULT_JSON_PATH` select annotation inputs and

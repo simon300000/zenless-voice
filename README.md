@@ -9,15 +9,15 @@ ModelScope [Zenless-Voice](https://modelscope.cn/datasets/simono/zenless-voice)
 Per-speaker downloads are grouped by language and ZIP size. Browse every archive in the [ZIP index](https://huggingface.co/datasets/simon3000/zenless-voice/blob/main/speaker-archives/README.md).
 
 <!-- STATS -->
-Last update at `2026-09-17`, game version `3.2.0`
+Last update at `2026-12-12`, game version `3.4.0`
 
-`406720` wavs
+`447881` wavs
 
-`78785` without speaker (19%)
+`86617` without speaker (19%)
 
-`123429` without transcription (30%)
+`135228` without transcription (30%)
 
-`83509` without inGameFilename (21%)
+`92805` without inGameFilename (21%)
 <!-- STATS_END -->
 
 ## Dataset Details

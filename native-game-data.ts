@@ -6,6 +6,21 @@ import { fnv1 } from './hoyo-voice-extractor/fnvjs/src/index.js'
 type TextMap = Record<string, string>
 type TextMapLayers = Partial<Record<'overwrite' | 'main' | 'login', TextMap>>
 
+export function validateSupplementalIdentity(
+  identity: { region: string, version: string, dataRevision: string },
+  native: { textMapLayers: Record<string, TextMapLayers>, provenance: { version: string, textMapLayerIndex: { provenance?: { persistentRevisions?: { data?: string | number } } } } }
+) {
+  if (identity.region === 'global') return 'same-release-global'
+  const revision = String(native.provenance.textMapLayerIndex.provenance?.persistentRevisions?.data ?? '')
+  const complete = ['Chinese', 'English', 'Japanese', 'Korean'].every(language =>
+    ['overwrite', 'main', 'login'].every(layer => native.textMapLayers[language]?.[layer as keyof TextMapLayers] !== undefined))
+  if (identity.region !== 'cn' || identity.version !== native.provenance.version
+    || !identity.dataRevision || identity.dataRevision !== revision || !complete) {
+    throw new Error('CN supplemental configuration requires same-release/revision Global native data and complete native TextMap layers')
+  }
+  return 'same-revision-cn-config-native-global-text-only'
+}
+
 export function mergeVoiceTextMaps(native: TextMapLayers, supplementalMain: TextMap, supplementalOverwrite: TextMap) {
   // Layer precedence is based on key existence, not truthiness or punctuation.
   // An installed native overwrite is a complete layer; never mix an older

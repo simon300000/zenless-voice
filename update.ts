@@ -5,9 +5,9 @@ import { promisify } from 'util'
 import { createHash } from 'crypto'
 
 import { fnv1 } from './hoyo-voice-extractor/fnvjs/src/index.js'
-import { copyReadme, findWAV, readJSON, updateStats } from './hoyo-voice-extractor/index.js'
+import { copyReadme, findWAV, updateStats } from './hoyo-voice-extractor/index.js'
 import { galGameLinksFromBlocks } from './galgame-perform.js'
-import { loadNativeGameData, mergeVoiceTextMaps } from './native-game-data.js'
+import { loadNativeGameData, mergeVoiceTextMaps, validateSupplementalIdentity } from './native-game-data.js'
 
 const RESULT_PATH = process.env.VOICE_RESULT_PATH || join(import.meta.dirname, 'result')
 const WAV_PATH = process.env.VOICE_WAV_PATH || join(RESULT_PATH, 'wav')
@@ -20,7 +20,7 @@ const dataIdentity = await (async () => {
     const { stdout } = await execFileAsync('git', ['-c', `safe.directory=${safeDataPath}`, '-C', DATA_PATH, 'log', '-1', '--format=%H%n%s'])
     const [commit, subject = ''] = stdout.trim().split(/\r?\n/)
     return { commit, subject, version: subject.match(/(?:Win|REL)(\d+\.\d+\.\d+)/)?.[1] || '',
-      region: subject.startsWith('OSPROD') ? 'global' : 'unverified', dataRevision: subject.match(/_D(\d+)/)?.[1] || '' }
+      region: subject.startsWith('OSPROD') ? 'global' : subject.startsWith('CNPROD') ? 'cn' : 'unverified', dataRevision: subject.match(/_D(\d+)/)?.[1] || '' }
   } catch {
     return { commit: '', subject: '', version: '', region: 'unverified', dataRevision: '' }
   }
@@ -30,7 +30,7 @@ const HASH_MATCHES_PATH = process.env.VOICE_HASH_MATCHES_PATH || join(import.met
 const EVENT_WAVS_PATH = process.env.VOICE_EVENT_WAVS_PATH || join(import.meta.dirname, 'event-wavs.tsv')
 const GALGAME_PERFORM_PATH = process.env.VOICE_GALGAME_PERFORM_PATH || join(import.meta.dirname, 'StreamingAssets', 'GalGamePerform')
 const native = process.env.VOICE_GAME_DATA_PATH ? await loadNativeGameData(process.env.VOICE_GAME_DATA_PATH, gameVersion) : undefined
-if (native && dataIdentity.region !== 'global') throw new Error('Native Global data requires a verified Global supplemental checkout')
+const supplementalPolicy = native ? validateSupplementalIdentity(dataIdentity, native) : 'supplemental-only'
 
 const LANGUAGE_CONFIG: readonly { roots: readonly string[], name: string, maps: readonly string[] }[] = [
   { roots: ['cn'], name: 'Chinese', maps: ['TextMapTemplateTb.json', 'TextMapOverwriteTemplateTb.json'] },
@@ -63,6 +63,12 @@ const voiceTypeFromEventName = (name?: string) => {
 }
 
 const supplementalTextMapFiles = new Map<string, { path: string, bytes: number, sha256: string }>()
+const supplementalConfigurationFiles = new Map<string, { path: string, bytes: number, sha256: string }>()
+const readSupplementalJSON = async <T>(path: string): Promise<T> => {
+  const bytes = await readFile(path)
+  supplementalConfigurationFiles.set(path, { path, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') })
+  return JSON.parse(bytes.toString('utf8')) as T
+}
 const readMap = async (names: readonly string[]) => Object.assign({}, ...await Promise.all(names.map(async name => {
   const path = join(DATA_PATH, 'TextMap', name)
   let bytes: Buffer
@@ -82,8 +88,9 @@ console.log('Reading ZenlessData/TextMap...')
 const textMaps: Record<string, Record<string, string>> = {}
 const textMapLayerSelection: Record<string, unknown> = {}
 for (const config of LANGUAGE_CONFIG) {
-  const main = await readMap(config.maps.filter(name => !name.includes('Overwrite')))
-  const overwrite = await readMap(config.maps.filter(name => name.includes('Overwrite')))
+  const useSupplementalText = !native || dataIdentity.region === 'global'
+  const main = useSupplementalText ? await readMap(config.maps.filter(name => !name.includes('Overwrite'))) : {}
+  const overwrite = useSupplementalText ? await readMap(config.maps.filter(name => name.includes('Overwrite'))) : {}
   const merged = mergeVoiceTextMaps(native?.textMapLayers[config.name] ?? {}, main, overwrite)
   textMaps[config.name] = merged.textMap
   textMapLayerSelection[config.name] = merged.provenance
@@ -101,7 +108,7 @@ const asArray = (value: unknown): string[] => Array.isArray(value) ? value.map(S
 console.log('Building indexes directly from ZenlessData...')
 
 const aliasToName: Record<string, string> = {}
-const avatarBase = await readJSON<Json>(join(DATA_PATH, 'FileCfg', 'AvatarBaseTemplateTb.json'))
+const avatarBase = await readSupplementalJSON<Json>(join(DATA_PATH, 'FileCfg', 'AvatarBaseTemplateTb.json'))
 const indexAvatarAliases = (value: Json): void => {
   if (Array.isArray(value)) return value.forEach(indexAvatarAliases)
   if (!value || typeof value !== 'object') return
@@ -132,6 +139,18 @@ const sourceTables = [
   'ClueConfigTemplateTb.json',
   'MessageConfigTemplateTb.json'
 ]
+// Field identities checked against the selected 3.4 FileCfg rows. Keep the
+// previous release profile because older isolated runs remain reproducible.
+const fields34 = gameVersion === '3.4.0'
+const ongoingFields = fields34
+  ? { primary: 'PPAFCJIOOOO', alternate: 'MGPJEJFDLHD', text: 'DPMEODLNDGM', speaker: 'JEHIODCMAED', efforts: ['JNEIMLOONIO'] }
+  : { primary: 'DGFCDOGFFGP', alternate: 'EODLJIEIIGJ', text: 'PMNJCMFLJIL', speaker: 'LKHLBFELGNI', efforts: ['AGFNGIEPKMF', 'AHGPBIEOHNF'] }
+const tipsFields = fields34
+  ? { primary: 'BCMIPLPDIAO', alternate: 'LMNMNIHFCAI', text: 'IMHJGIPAOOJ', efforts: ['FGMFDDFPIIM'] }
+  : { primary: 'BNJPOOIINPC', alternate: 'FNJFEHALLGF', text: 'KIFPIHAAPOK', efforts: ['CGMNACEDDCC', 'AHJNODOLGNK'] }
+const subtitleFields = fields34
+  ? { source: 'JDAOBCGHAFM', language: 'KDFFHMFBMDC', text: 'BDMMLPBOEJD', time: 'HMBCOFLAEPE' }
+  : { source: 'PMIKEPAJFKN', language: 'APDFDBPICNM', text: 'AFDMDFIHPMH', time: 'INPHPLFPOKF' }
 const addSourceInfo = (source: string, ids: string[]) => {
   const previous = sourceToText[source]
   const existing = Array.isArray(previous?.textID) ? previous.textID.map(String) : previous?.textID == null ? [] : [String(previous.textID)]
@@ -177,22 +196,22 @@ const indexConfigRows = (
 // the primary source speaks the row's TextMap line; auxiliary sources are short
 // non-verbal clips and must not inherit that transcription.
 const nonTranscriptSourceFieldsByTable: Record<string, ReadonlySet<string>> = {
-  'TipsConfigTemplateTb.json': new Set(['CGMNACEDDCC', 'AHJNODOLGNK']),
-  'OngoingTipsConfigTemplateTb.json': new Set(['AGFNGIEPKMF', 'AHGPBIEOHNF'])
+  'TipsConfigTemplateTb.json': new Set(tipsFields.efforts),
+  'OngoingTipsConfigTemplateTb.json': new Set(ongoingFields.efforts)
 }
 const directSourceTextFieldsByTable: Record<string, Readonly<Record<string, string>>> = {
   'OngoingTipsConfigTemplateTb.json': {
-    DGFCDOGFFGP: 'PMNJCMFLJIL',
-    EODLJIEIIGJ: 'PMNJCMFLJIL'
+    [ongoingFields.primary]: ongoingFields.text,
+    [ongoingFields.alternate]: ongoingFields.text
   },
   'TipsConfigTemplateTb.json': {
-    BNJPOOIINPC: 'KIFPIHAAPOK',
-    FNJFEHALLGF: 'KIFPIHAAPOK'
+    [tipsFields.primary]: tipsFields.text,
+    [tipsFields.alternate]: tipsFields.text
   }
 }
 for (const table of sourceTables) {
   indexConfigRows(
-    await readJSON<Json>(join(DATA_PATH, 'FileCfg', table)),
+    await readSupplementalJSON<Json>(join(DATA_PATH, 'FileCfg', table)),
     nonTranscriptSourceFieldsByTable[table],
     directSourceTextFieldsByTable[table]
   )
@@ -202,10 +221,10 @@ const subtitleSegments = new Map<string, Map<string, SubtitleSegment[]>>()
 const indexSubtitleRows = (value: Json): void => {
   if (Array.isArray(value)) return value.forEach(indexSubtitleRows)
   if (!value || typeof value !== 'object') return
-  const source = value.PMIKEPAJFKN
-  const rawLanguage = value.APDFDBPICNM
-  const textId = value.AFDMDFIHPMH
-  const rawTime = value.INPHPLFPOKF
+  const source = value[subtitleFields.source]
+  const rawLanguage = value[subtitleFields.language]
+  const textId = value[subtitleFields.text]
+  const rawTime = value[subtitleFields.time]
   const language = typeof rawLanguage === 'string'
     ? LANGUAGE_CONFIG.find(config => rawLanguage.toLowerCase().startsWith(`${config.name.toLowerCase()}(`))?.name
     : undefined
@@ -221,7 +240,7 @@ const indexSubtitleRows = (value: Json): void => {
   }
   Object.values(value).forEach(indexSubtitleRows)
 }
-indexSubtitleRows(await readJSON<Json>(join(DATA_PATH, 'FileCfg', 'SubtitleConfigTemplateTb.json')))
+indexSubtitleRows(await readSupplementalJSON<Json>(join(DATA_PATH, 'FileCfg', 'SubtitleConfigTemplateTb.json')))
 const clueTranscriptBySourceLanguage = new Map<string, string>()
 for (const [source, byLanguage] of subtitleSegments) {
   if (!LANGUAGE_CONFIG.every(config => byLanguage.has(config.name))) continue
@@ -268,16 +287,16 @@ const addConfigSpeaker = (source: string, textId: string) => {
 const indexConfigSpeakers = (value: Json): void => {
   if (Array.isArray(value)) return value.forEach(indexConfigSpeakers)
   if (!value || typeof value !== 'object') return
-  const speakerTextId = value.LKHLBFELGNI
+  const speakerTextId = value[ongoingFields.speaker]
   if (typeof speakerTextId === 'string' && textKeys.has(speakerTextId)) {
-    for (const field of ['DGFCDOGFFGP', 'EODLJIEIIGJ']) {
+    for (const field of [ongoingFields.primary, ongoingFields.alternate]) {
       const source = value[field]
       if (typeof source === 'string' && source) addConfigSpeaker(source, speakerTextId)
     }
   }
   Object.values(value).forEach(indexConfigSpeakers)
 }
-indexConfigSpeakers(await readJSON<Json>(join(DATA_PATH, 'FileCfg', 'OngoingTipsConfigTemplateTb.json')))
+indexConfigSpeakers(await readSupplementalJSON<Json>(join(DATA_PATH, 'FileCfg', 'OngoingTipsConfigTemplateTb.json')))
 console.log(`${configSpeakerBySourceLeaf.size} unique config source-speaker links built from OngoingTipsConfig`)
 const sourceInfoByUniqueLeaf = new Map<string, SourceInfo>()
 const sourceNameByUniqueLeaf = new Map<string, string>()
@@ -295,8 +314,8 @@ for (const [source, info] of Object.entries(sourceToText)) {
   }
 }
 
-const audioResource = await readJSON<{ tagedEvents?: number[], tags?: string[], eventReferenceBanks?: number[] }>(join(DATA_PATH, 'Data', 'JsonBytes', 'Audio', 'AudioResourceData.json'))
-const voiceData = await readJSON<{ allPrefixes?: unknown }>(join(DATA_PATH, 'Data', '_unsorted', 'VoiceData.json'))
+const audioResource = await readSupplementalJSON<{ tagedEvents?: number[], tags?: string[], eventReferenceBanks?: number[] }>(join(DATA_PATH, 'Data', 'JsonBytes', 'Audio', 'AudioResourceData.json'))
+const voiceData = await readSupplementalJSON<{ allPrefixes?: unknown }>(join(DATA_PATH, 'Data', '_unsorted', 'VoiceData.json'))
 type GalGamePrefix = { path: string, speaker: string }
 const galGamePrefixesBySpeaker = new Map<string, GalGamePrefix[]>()
 const officialVoicePrefixToSpeakers = new Map<string, Set<string>>()
@@ -496,8 +515,9 @@ if (native) {
     }
   }
   await writeFile(join(RESULT_PATH, 'native-game-data-provenance.json'), JSON.stringify({
-    ...native.provenance, textMapLayerSelection, supplementalDataPath: DATA_PATH, supplementalDataIdentity: dataIdentity,
-    supplementalTextMapFiles: [...supplementalTextMapFiles.values()]
+    ...native.provenance, textMapLayerSelection, supplementalPolicy, supplementalDataPath: DATA_PATH, supplementalDataIdentity: dataIdentity,
+    supplementalTextMapFiles: [...supplementalTextMapFiles.values()],
+    supplementalConfigurationFiles: [...supplementalConfigurationFiles.values()]
   }, null, 2) + '\n')
   await writeFile(join(RESULT_PATH, 'native-dialogue-links.jsonl'), native.links.map(row => JSON.stringify(row)).join('\n') + '\n')
 }

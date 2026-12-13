@@ -6,14 +6,16 @@ import { promisify } from 'util'
 import { galGameBlockNamesFromCatalog, galGamePerformAssetPaths, isGzip } from './galgame-perform.js'
 
 const root = import.meta.dirname
-const dataPath = join(root, 'ZenlessData')
-const downloader = join(root, 'HoyoDown', process.platform === 'win32' ? 'hoyodown.exe' : 'hoyodown')
-const outputPath = join(root, 'StreamingAssets')
+const dataPath = process.env.VOICE_DATA_PATH || join(root, 'ZenlessData')
+const downloader = process.env.VOICE_DOWNLOADER_PATH || join(root, 'HoyoDown', process.platform === 'win32' ? 'hoyodown.exe' : 'hoyodown')
+const outputPath = process.env.VOICE_SOURCE_PATH || join(root, 'StreamingAssets')
 const performOutputPath = process.env.VOICE_GALGAME_PERFORM_PATH || join(outputPath, 'GalGamePerform')
 const performTemplatePath = join(dataPath, 'FileCfg', 'PerformTemplateTb.json')
 const execFileAsync = promisify(execFile)
 const dryRun = process.argv.includes('--dry-run')
 const performOnly = process.argv.includes('--perform-only')
+const voiceOnly = process.argv.includes('--voice-only')
+if (performOnly && voiceOnly) throw new Error('Choose either --perform-only or --voice-only')
 
 const packages = [
   'zh-cn',
@@ -50,64 +52,78 @@ console.log(`ZenlessData commit: ${commitSubject}`)
 console.log(performOnly ? `Downloading Zenless ${version} GalGame Perform resources` : `Downloading Zenless ${version} voice packages into ${outputPath}`)
 
 if (!performOnly) {
-  for (const name of packages) {
+  // Current releases split optional voice archives into locale-number packages.
+  // The main locale package alone omits those game-authored speech archives.
+  const { stdout } = await execFileAsync(downloader, ['game', 'nap', version, '--region', 'global', '--json'], { maxBuffer: 16 * 1024 * 1024 })
+  const catalog = JSON.parse(stdout) as { name?: string, version?: string, protocol?: string, from_version?: string }[]
+  const selectedPackages = catalog.filter(row => row.protocol === 'sophon' && row.version === version && !row.from_version
+    && packages.some(locale => row.name === locale || new RegExp(`^${locale}-\\d+$`).test(row.name ?? ''))).map(row => row.name!)
+  if (!packages.every(locale => selectedPackages.includes(locale))) throw new Error('Official catalog is missing a requested voice locale')
+  for (const name of selectedPackages) {
     console.log(`\n--- ${name} ---`)
     await run(downloader, [
       'game', 'nap', version, name, outputPath,
+      '--region', 'global',
       '--yes',
       ...(dryRun ? ['--dry-run'] : [])
     ])
   }
 }
 
-const gameStreamingRoot = 'ZenlessZoneZero_Data/StreamingAssets'
-const downloadGameFile = (file: string) => run(downloader, [
-  'game', 'nap', version, 'game', performOutputPath, file,
-  '--yes',
-  ...(dryRun ? ['--dry-run'] : [])
-])
+if (voiceOnly) {
+  console.log('Skipping GalGame Perform by request. Set VOICE_GAME_DATA_PATH to the matching Global native export for dialogue links.')
+} else {
+  const gameStreamingRoot = 'ZenlessZoneZero_Data/StreamingAssets'
+  const downloadGameFile = (file: string) => run(downloader, [
+    'game', 'nap', version, 'game', performOutputPath, file,
+    '--region', 'global',
+    '--yes',
+    ...(dryRun ? ['--dry-run'] : [])
+  ])
 
-console.log(`\n--- GalGame Perform resources ---`)
-const resVersionRemote = `${gameStreamingRoot}/res_version`
-await downloadGameFile(resVersionRemote)
-if (!dryRun) {
-  const resVersion = JSON.parse(await readFile(join(performOutputPath, resVersionRemote), 'utf8')) as {
-    files?: { remoteName?: string, tags?: unknown[] }[]
+  console.log(`\n--- GalGame Perform resources ---`)
+  const resVersionRemote = `${gameStreamingRoot}/res_version`
+  await downloadGameFile(resVersionRemote)
+  if (!dryRun) {
+    const resVersion = JSON.parse(await readFile(join(performOutputPath, resVersionRemote), 'utf8')) as {
+      files?: { remoteName?: string, tags?: unknown[] }[]
+    }
+    const performTemplate = JSON.parse(await readFile(performTemplatePath, 'utf8')) as unknown
+    const assetPaths = galGamePerformAssetPaths(performTemplate)
+    const candidates = (resVersion.files ?? [])
+      .filter(file => /^Blocks\/\d+\.blk$/.test(file.remoteName ?? '') && !(file.tags?.length))
+      .map(file => file.remoteName!)
+
+    let catalogRemote = ''
+    let targetBlocks: string[] = []
+    let matchedAssets = 0
+    for (const candidate of candidates) {
+      const remote = `${gameStreamingRoot}/${candidate}`
+      await downloadGameFile(remote)
+      const contents = await readFile(join(performOutputPath, remote))
+      if (!isGzip(contents)) continue
+      try {
+        const resolved = galGameBlockNamesFromCatalog(contents, assetPaths)
+        if (!resolved.blocks.length) continue
+        catalogRemote = remote
+        targetBlocks = resolved.blocks.map(block => `${gameStreamingRoot}/${block}`)
+        matchedAssets = resolved.matchedAssets
+        break
+      } catch { /* another untagged block may be the asset catalog */ }
+    }
+    if (!catalogRemote) throw new Error('Cannot find the official ZZZ asset catalog in res_version')
+
+    for (const block of targetBlocks) await downloadGameFile(block)
+    await writeFile(join(performOutputPath, 'manifest.json'), JSON.stringify({
+      gameVersion: version,
+      catalog: catalogRemote,
+      blocks: targetBlocks,
+      matchedAssets,
+      totalAssets: assetPaths.length
+    }, null, 2) + '\n')
+    console.log(`${matchedAssets}/${assetPaths.length} GalGame Perform assets resolved to ${targetBlocks.length} official resource blocks.`)
   }
-  const performTemplate = JSON.parse(await readFile(performTemplatePath, 'utf8')) as unknown
-  const assetPaths = galGamePerformAssetPaths(performTemplate)
-  const candidates = (resVersion.files ?? [])
-    .filter(file => /^Blocks\/\d+\.blk$/.test(file.remoteName ?? '') && !(file.tags?.length))
-    .map(file => file.remoteName!)
-
-  let catalogRemote = ''
-  let targetBlocks: string[] = []
-  let matchedAssets = 0
-  for (const candidate of candidates) {
-    const remote = `${gameStreamingRoot}/${candidate}`
-    await downloadGameFile(remote)
-    const contents = await readFile(join(performOutputPath, remote))
-    if (!isGzip(contents)) continue
-    try {
-      const resolved = galGameBlockNamesFromCatalog(contents, assetPaths)
-      if (!resolved.blocks.length) continue
-      catalogRemote = remote
-      targetBlocks = resolved.blocks.map(block => `${gameStreamingRoot}/${block}`)
-      matchedAssets = resolved.matchedAssets
-      break
-    } catch { /* another untagged block may be the asset catalog */ }
-  }
-  if (!catalogRemote) throw new Error('Cannot find the official ZZZ asset catalog in res_version')
-
-  for (const block of targetBlocks) await downloadGameFile(block)
-  await writeFile(join(performOutputPath, 'manifest.json'), JSON.stringify({
-    gameVersion: version,
-    catalog: catalogRemote,
-    blocks: targetBlocks,
-    matchedAssets,
-    totalAssets: assetPaths.length
-  }, null, 2) + '\n')
-  console.log(`${matchedAssets}/${assetPaths.length} GalGame Perform assets resolved to ${targetBlocks.length} official resource blocks.`)
 }
 
-console.log(dryRun ? '\nThe requested packages and GalGame resource index are available.' : '\nThe requested voice packages and GalGame Perform resources are ready.')
+const requested = voiceOnly ? 'voice packages' : performOnly ? 'GalGame Perform resources' : 'voice packages and GalGame Perform resources'
+console.log(dryRun ? `Checked availability of ${requested}.` : `Finished downloading ${requested}.`)
